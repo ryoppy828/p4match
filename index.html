@@ -6,7 +6,881 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="卓球進行">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="apple-touch-icon" href="icon-180.png"><!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="卓球進行">
+<title>卓球大会 進行ツール</title>
+<style>
+:root{--bg:#f4f6f9;--card:#fff;--line:#d5dbe3;--ink:#1c2430;--sub:#667085;--main:#1f5fbf;--ok:#0b7a43;--warn:#b54708;--ng:#b42318;--soft:#e8f0fb}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Sans","Meiryo","MS PGothic",sans-serif;font-size:16px;-webkit-text-size-adjust:100%}
+#app{max-width:1200px;margin:0 auto;padding:12px}
+h1{font-size:20px;margin:4px 0 10px}
+h2{font-size:16px;margin:0 0 8px}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.bar .sp{flex:1}
+button{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 14px;cursor:pointer;touch-action:manipulation}
+button.pri{background:var(--main);border-color:var(--main);color:#fff}
+button.danger{color:var(--ng);border-color:#f0b4ae}
+button:disabled{opacity:.4}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px}
+.courts{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:8px}
+.court.new{animation:flash 1s ease-in-out 3;border-color:#f79009}
+@keyframes flash{0%,100%{background:#fff}50%{background:#fef0c7}}
+.reason{font-size:13px;color:var(--warn);margin-top:4px}
+.court{background:var(--card);border:2px solid var(--line);border-radius:10px;padding:10px}
+.court.on{border-color:var(--main)}
+.court.empty{background:#fff7f0;border-color:#f3c9a5}
+.court h2{display:flex;justify-content:space-between;align-items:center}
+.vs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}
+.vs button{font-size:19px;padding:16px 4px;font-weight:700;word-break:break-all}
+.vs button:active{background:var(--soft)}
+.tag{display:inline-block;font-size:12px;border-radius:99px;padding:2px 8px;background:var(--soft);color:var(--main)}
+.tag.mutual{background:#fff1e0;color:var(--warn)}
+.tag.ng{background:#fde7e5;color:var(--ng)}
+.ref{font-size:15px}
+.swap{margin-top:6px;font-size:14px;background:#fff1e0;color:var(--warn);border-radius:6px;padding:4px 8px}
+.muted{color:var(--sub);font-size:14px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{border-bottom:1px solid var(--line);padding:6px 6px;text-align:left;white-space:nowrap}
+th{font-size:13px;color:var(--sub);font-weight:600}
+td.n,th.n{text-align:right}
+input[type=text],input[type=number],textarea{font:inherit;border:1px solid var(--line);border-radius:8px;padding:8px;width:100%}
+td input[type=text]{width:110px;padding:4px 6px}
+textarea{resize:vertical}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row>label{flex:1;min-width:140px;font-size:14px;color:var(--sub)}
+.row>label input{margin-top:4px;color:var(--ink)}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:820px){.cols{grid-template-columns:1fr}}
+.pv{padding:6px 0;border-bottom:1px dashed var(--line)}
+.pv:last-child{border:none}
+.hist{max-height:320px;overflow:auto}
+.hist div{display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid #eef1f5;font-size:15px}
+.hist b{color:var(--ok)}
+.log div{padding:3px 0;font-size:14px;border-bottom:1px solid #eef1f5}
+.banner{background:#fde7e5;color:var(--ng);border-radius:8px;padding:8px 12px;margin-bottom:10px;font-weight:700}
+.note{background:#fff7f0;border:1px solid #f3c9a5;border-radius:8px;padding:8px 12px;margin-bottom:10px;font-size:14px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script id="engine">
+/* ===== 組み合わせエンジン（画面に依存しない） ===== */
+const TT = (function () {
+  function key(a, b) { return a < b ? a + '-' + b : b + '-' + a; }
+
+  function createState(names, kanas, opts) {
+    const players = names.map((nm, i) => ({
+      id: i, name: nm, kana: (kanas && kanas[i]) || '', withdrawn: false,
+      refCount: 0, lastAct: null, lastEnd: 0
+    }));
+    const N = players.length, pending = [];
+    if (N % 2 === 0) {
+      for (let n = 0; n < N / 2; n++) pending.push([n, N / 2 + n]);
+    } else {
+      const mid = (N - 1) / 2;
+      for (let n = 0; n < mid; n++) pending.push([n, mid + n]);
+      pending.push([N - 1, mid]);
+    }
+    const courts = [];
+    for (let i = 1; i <= opts.courts; i++) courts.push({ n: i, match: null });
+    return {
+      players, courts, pending, history: [], E: opts.E, orgId: (opts.orgId == null ? -1 : opts.orgId),
+      seq: 0, matchSeq: 1, closed: false
+    };
+  }
+
+  function computeStats(S) {
+    const n = S.players.length;
+    const fin = Array(n).fill(0), win = Array(n).fill(0);
+    const playing = Array(n).fill(false), refing = Array(n).fill(-1);
+    const played = new Set();
+    for (const h of S.history) { fin[h.a]++; fin[h.b]++; win[h.winner]++; played.add(key(h.a, h.b)); }
+    for (const c of S.courts) {
+      if (!c.match) continue;
+      const m = c.match;
+      playing[m.a] = playing[m.b] = true;
+      played.add(key(m.a, m.b));
+      if (m.ref != null) refing[m.ref] = c.n;
+    }
+    return { fin, win, playing, refing, played };
+  }
+
+  // 成績差：試合数の少ない方が残り試合で追いつけるなら0
+  function gap(ga, wa, gb, wb) {
+    let lo, hi;
+    if (ga <= gb) { lo = { g: ga, w: wa }; hi = { g: gb, w: wb }; }
+    else { lo = { g: gb, w: wb }; hi = { g: ga, w: wa }; }
+    const d = hi.g - lo.g;
+    if (hi.w >= lo.w && hi.w <= lo.w + d) return 0;
+    return hi.w < lo.w ? lo.w - hi.w : hi.w - (lo.w + d);
+  }
+  function pairGap(st, a, b) { return gap(st.fin[a], st.win[a], st.fin[b], st.win[b]); }
+
+  function cmpArr(x, y) {
+    for (let i = 0; i < x.length; i++) { if (x[i] !== y[i]) return x[i] - y[i]; }
+    return 0;
+  }
+
+  // 試合数（終了＋試合中＋今回割り当て分）。棄権者は対象外
+  function assignedCounts(S, st) {
+    return S.players.map(p => st.fin[p.id] + (st.playing[p.id] ? 1 : 0));
+  }
+  // a,bを試合に入れた後も、試合数の最多と最少の差がlimit以内に収まるか
+  function countOk(S, cnt, a, b, limit) {
+    cnt[a]++; cnt[b]++;
+    let mn = Infinity, mx = -Infinity;
+    for (const p of S.players) {
+      if (p.withdrawn) continue;
+      const g = cnt[p.id];
+      if (g < mn) mn = g;
+      if (g > mx) mx = g;
+    }
+    cnt[a]--; cnt[b]--;
+    return mx - mn <= limit;
+  }
+
+  // 試合数が最少の選手（rem）を、再戦なしで全員組み切れるか。奇数なら1人だけ1つ上の選手と組んでよい
+  function feasible(S, st, rem, cnt, mn, extraUp) {
+    if (!rem.length) return true;
+    const inRem = new Set(rem);
+    const up = S.players.filter(p => !p.withdrawn && !inRem.has(p.id) && cnt[p.id] === mn + 1).map(p => p.id).concat(extraUp || []);
+    const hasUp = x => up.some(q => !st.played.has(key(x, q)));
+    const memo = new Map();
+    const rec = (list, used) => {
+      if (!list.length) return true;
+      const mk = list.join(',') + '|' + used;
+      if (memo.has(mk)) return memo.get(mk);
+      const x = list[0];
+      let ok = false;
+      for (let i = 1; i < list.length && !ok; i++) {
+        if (!st.played.has(key(x, list[i]))) ok = rec(list.filter((_, j) => j !== 0 && j !== i), used);
+      }
+      if (!ok && !used && list.length % 2 === 1 && hasUp(x)) ok = rec(list.slice(1), true);
+      memo.set(mk, ok);
+      return ok;
+    };
+    return rec(rem.slice().sort((a, b) => a - b), false);
+  }
+
+  function choosePairs(S, st, pool, k, relax, cnt, limit) {
+    let minG = Infinity;
+    S.players.forEach(p => {
+      if (p.withdrawn) return;
+      if (cnt[p.id] < minG) minG = cnt[p.id];
+    });
+    const half = S.E / 2;
+    const pendSet = new Set();
+    S.pending.forEach(m => { pendSet.add(m[0]); pendSet.add(m[1]); });
+    const avail = pool.slice(), out = [];
+    while (out.length < k) {
+      let mnNow = Infinity;
+      S.players.forEach(p => { if (!p.withdrawn && cnt[p.id] < mnNow) mnNow = cnt[p.id]; });
+      const M = S.players.filter(p => !p.withdrawn && cnt[p.id] === mnNow && !pendSet.has(p.id)).map(p => p.id);
+      const inM = new Set(M);
+      let best = null;
+      // 最少試合数の選手に試合中の人がいれば、その終了を待てば組み切れるため、先読みを外してまで台を埋めない
+      const passes = M.some(id => st.playing[id]) ? [true] : [true, false];
+      for (const look of passes) {
+        best = scan(look);
+        if (best) break;
+      }
+      if (!best) break;
+      out.push(best);
+      cnt[best[0]]++; cnt[best[1]]++;
+      for (const id of best) avail.splice(avail.indexOf(id), 1);
+
+      function scan(look) {
+      let best = null, bk = null;
+      for (let i = 0; i < avail.length; i++) {
+        for (let j = i + 1; j < avail.length; j++) {
+          const a = avail[i], b = avail[j];
+          if (st.played.has(key(a, b))) continue;
+          if (!countOk(S, cnt, a, b, limit)) continue;
+          if (look && limit === 1 && (inM.has(a) || inM.has(b))) {
+            const rem = M.filter(x => x !== a && x !== b);
+            if (inM.has(a) && inM.has(b) && !feasible(S, st, rem, cnt, mnNow, [a, b])) continue;
+          }
+          const ga = st.fin[a], gb = st.fin[b];
+          const front = ga < half || gb < half;
+          const gp = gap(ga, st.win[a], gb, st.win[b]);
+          if (front && gp >= 2 && !relax) continue;
+          const over = Math.max(0, Math.max(cnt[a], cnt[b]) - minG);
+          const refPen = (st.refing[a] >= 0 ? 1 : 0) + (st.refing[b] >= 0 ? 1 : 0);
+          const primary = front ? gp * 10 + over : over * 10 + gp;
+          const wait = S.players[a].lastEnd + S.players[b].lastEnd;
+          const kk = [primary, refPen, wait, a + b];
+          if (!bk || cmpArr(kk, bk) < 0) { bk = kk; best = [a, b]; }
+        }
+      }
+      return best;
+      }
+    }
+    return out;
+  }
+
+  function refCmp(S) {
+    return (a, b) => {
+      const pa = S.players[a], pb = S.players[b];
+      // 回数の均衡を優先しつつ、直前に審判をした人は半回分重く見て連続を避ける
+      const sa = pa.refCount * 2 + (pa.lastAct === 'ref' ? 1 : 0);
+      const sb = pb.refCount * 2 + (pb.lastAct === 'ref' ? 1 : 0);
+      return ((a === S.orgId ? 1 : 0) - (b === S.orgId ? 1 : 0)) ||
+        (sa - sb) || (pa.lastEnd - pb.lastEnd) || (a - b);
+    };
+  }
+
+  // 空いている台に試合を割り当てる。戻り値は音声コール用のイベント配列
+  function fill(S) {
+    // ボタン操作ごとの番号。審判交代の表示は最新の操作の分だけ出す
+    S.fillSeq = (S.fillSeq || 0) + 1;
+    if (S.closed) return [];
+    const free = S.courts.filter(c => !c.match);
+    if (!free.length) return [];
+    const st = computeStats(S);
+    const active = S.players.filter(p => !p.withdrawn).map(p => p.id);
+    const used = new Set();
+    const isBusy = id => st.playing[id] || used.has(id) || S.players[id].withdrawn;
+
+    S.pending = S.pending.filter(m => !S.players[m[0]].withdrawn && !S.players[m[1]].withdrawn);
+    const cnt = assignedCounts(S, st);
+    const chosen = [], rest = [];
+    for (const m of S.pending) {
+      if (chosen.length < free.length && !isBusy(m[0]) && !isBusy(m[1]) && countOk(S, cnt, m[0], m[1], 1)) {
+        chosen.push([m[0], m[1]]); used.add(m[0]); used.add(m[1]);
+        cnt[m[0]]++; cnt[m[1]]++;
+      } else rest.push(m);
+    }
+    S.pending = rest;
+
+    const need = free.length - chosen.length;
+    if (need > 0) {
+      const inPending = new Set();
+      S.pending.forEach(m => { inPending.add(m[0]); inPending.add(m[1]); });
+      const pool = active.filter(id => !isBusy(id) && !inPending.has(id));
+      let pairs = choosePairs(S, st, pool, need, false, cnt, 1);
+      if (!pairs.length && !chosen.length) {
+        // 試合中の選手が終わっても候補が増えない場合は、待っても状況が変わらないため成績差の条件を緩める
+        let mn = Infinity;
+        active.forEach(id => { if (cnt[id] < mn) mn = cnt[id]; });
+        const canImprove = active.some(id => st.playing[id] && cnt[id] === mn);
+        if (!canImprove) pairs = choosePairs(S, st, pool, need, true, cnt, 1);
+        // それでも組めず、試合中の台が1つもない場合に限り、試合数の差2を許容して止まらないようにする
+        if (!pairs.length && S.courts.length === free.length && S.pending.length === 0) {
+          pairs = choosePairs(S, st, pool, 1, true, cnt, 2);
+          if (pairs.length) S.countRelax = (S.countRelax || 0) + 1;
+        }
+      }
+      pairs.forEach(p => { chosen.push(p); used.add(p[0]); used.add(p[1]); });
+    }
+    if (!chosen.length) return [];
+
+    const R = active.filter(id => !st.playing[id] && !used.has(id) && st.refing[id] < 0);
+    const cmp = refCmp(S);
+    const pickRef = () => { if (!R.length) return null; R.sort(cmp); return R.shift(); };
+
+    // 審判中の選手を試合に入れる場合は、その台の審判を交代する
+    const swaps = [], mutualSwitch = [];
+    const originOf = () => '待機から';
+    chosen.forEach((pr, idx) => pr.forEach(id => {
+      if (st.refing[id] >= 0) {
+        const y = st.refing[id], my = S.courts[y - 1].match;
+        const d = pickRef();
+        if (d !== null) {
+          my.ref = d; my.mutual = false;
+          (my.refNotes = my.refNotes || []).push({ from: id, to: d, court: free[idx].n, origin: originOf(d), fs: S.fillSeq });
+          S.players[d].refCount++; S.players[d].lastAct = 'ref';
+          swaps.push({ d, court: y, old: id });
+        } else {
+          my.ref = null; my.mutual = true;
+          (my.refNotes = my.refNotes || []).push({ from: id, to: null, court: free[idx].n, fs: S.fillSeq });
+          mutualSwitch.push({ court: y, old: id });
+        }
+      }
+    }));
+
+    const events = [];
+    chosen.forEach((pr, i) => {
+      const c = free[i];
+      const refId = pickRef();
+      const m = { id: S.matchSeq++, a: pr[0], b: pr[1], ref: refId, mutual: refId === null };
+      // 審判から試合に入った選手の記録（どの台の審判から来たか、後任は誰か）
+      m.inNotes = swaps.filter(s => s.old === m.a || s.old === m.b)
+        .concat(mutualSwitch.filter(s => s.old === m.a || s.old === m.b))
+        .map(s => ({ who: s.old, court: s.court, fs: S.fillSeq }));
+      m.gap = pairGap(st, m.a, m.b);
+      c.match = m;
+      S.players[m.a].lastAct = 'play'; S.players[m.b].lastAct = 'play';
+      if (refId !== null) { S.players[refId].refCount++; S.players[refId].lastAct = 'ref'; }
+      events.push({
+        court: c.n, a: m.a, b: m.b, ref: refId,
+        swaps: swaps.filter(s => s.old === m.a || s.old === m.b),
+        mutualSwitch: mutualSwitch.filter(s => s.old === m.a || s.old === m.b)
+      });
+    });
+    return events;
+  }
+
+  function recordResult(S, courtN, winnerId) {
+    const c = S.courts[courtN - 1], m = c.match;
+    if (!m || (winnerId !== m.a && winnerId !== m.b)) return [];
+    S.seq++;
+    S.history.push({ id: m.id, a: m.a, b: m.b, winner: winnerId, court: courtN, seq: S.seq, mutual: m.mutual, ref: m.ref });
+    S.players[m.a].lastEnd = S.seq; S.players[m.b].lastEnd = S.seq;
+    if (m.ref != null) S.players[m.ref].lastEnd = S.seq;
+    c.match = null;
+    return fill(S);
+  }
+
+  function editResult(S, matchId, winnerId) {
+    const h = S.history.find(x => x.id === matchId);
+    if (!h || (winnerId !== h.a && winnerId !== h.b)) return [];
+    h.winner = winnerId;
+    return fill(S);
+  }
+
+  // 棄権で初戦の相手がいなくなった選手（試合数0）を、初戦の残りと組み直す
+  function repairPending(S) {
+    S.pending = S.pending.filter(m => !S.players[m[0]].withdrawn && !S.players[m[1]].withdrawn);
+    const st = computeStats(S), cnt = assignedCounts(S, st);
+    const inPend = new Set();
+    S.pending.forEach(m => { inPend.add(m[0]); inPend.add(m[1]); });
+    const orphans = S.players.filter(q => !q.withdrawn && cnt[q.id] === 0 && !inPend.has(q.id)).map(q => q.id);
+    if (!orphans.length) return;
+    // 奇数人数で2試合目の初戦が予定されている選手（試合数1以上）の枠を、相手のいなくなった選手に譲る
+    S.pending = S.pending.map(m => {
+      if (!orphans.length) return m;
+      const [x, y] = m;
+      if (cnt[x] > 0 && cnt[y] === 0) return [y, orphans.shift()];
+      if (cnt[y] > 0 && cnt[x] === 0) return [x, orphans.shift()];
+      return m;
+    });
+    while (orphans.length >= 2) S.pending.push([orphans.shift(), orphans.shift()]);
+  }
+
+  function withdraw(S, pid) {
+    const p = S.players[pid];
+    if (p.withdrawn) return [];
+    p.withdrawn = true;
+    repairPending(S);
+    for (const c of S.courts) {
+      if (c.match && (c.match.a === pid || c.match.b === pid)) {
+        const opp = c.match.a === pid ? c.match.b : c.match.a;
+        const mid = c.match.id;
+        const ev = recordResult(S, c.n, opp);
+        const h = S.history.find(x => x.id === mid);
+        if (h) h.wd = pid;   // 棄権による勝ちの印
+        return ev;
+      }
+    }
+    return fill(S);
+  }
+
+  function start(S) { return fill(S); }
+  function close(S) { S.closed = true; return []; }
+
+  function disp(S, id) {
+    const p = S.players[id];
+    const dup = S.players.some(q => q.id !== id && q.name === p.name);
+    return dup ? p.name + '(' + (id + 1) + ')' : p.name;
+  }
+  function nm(S, id, speech) {
+    const p = S.players[id];
+    return (speech && p.kana) ? p.kana : (speech ? p.name : disp(S, id));
+  }
+  function callText(S, ev, speech) {
+    let t = ev.court + 'コート、' + nm(S, ev.a, speech) + 'さん対' + nm(S, ev.b, speech) + 'さん、';
+    t += (ev.ref != null) ? '審判' + nm(S, ev.ref, speech) + 'さんお願いします。' : '相互審判でお願いします。';
+    (ev.swaps || []).forEach(s => {
+      t += nm(S, s.d, speech) + 'さんは' + s.court + 'コートの審判' + nm(S, s.old, speech) + 'さんと交代お願いします。';
+    });
+    (ev.mutualSwitch || []).forEach(s => { t += s.court + 'コートは相互審判でお願いします。'; });
+    return t;
+  }
+
+  // 予告：待機中の選手だけで組んだ「現時点の予定」
+  function preview(S) {
+    if (S.closed) return [];
+    const st = computeStats(S);
+    const active = S.players.filter(p => !p.withdrawn).map(p => p.id);
+    const out = [];
+    const cnt = assignedCounts(S, st);
+    const pend = S.pending.filter(m => !S.players[m[0]].withdrawn && !S.players[m[1]].withdrawn);
+    pend.slice(0, 2).forEach(m => {
+      out.push({ a: m[0], b: m[1], first: true, ref: null }); cnt[m[0]]++; cnt[m[1]]++;
+    });
+    const inPending = new Set();
+    pend.forEach(m => { inPending.add(m[0]); inPending.add(m[1]); });
+    const idle = active.filter(id => !st.playing[id] && st.refing[id] < 0 && !inPending.has(id));
+    const need = Math.max(0, 2 - out.length);
+    if (need > 0) {
+      choosePairs(S, st, idle, need, false, cnt, 1).forEach(p => out.push({ a: p[0], b: p[1], first: false, ref: null }));
+    }
+    const used = new Set();
+    out.forEach(o => { used.add(o.a); used.add(o.b); });
+    const R = active.filter(id => !st.playing[id] && st.refing[id] < 0 && !used.has(id));
+    const cmp = refCmp(S);
+    out.forEach(o => { R.sort(cmp); o.ref = R.length ? R.shift() : null; });
+    return out;
+  }
+
+  function counts(S) {
+    const st = computeStats(S);
+    const cnt = assignedCounts(S, st);
+    let mn = Infinity, mx = 0;
+    S.players.forEach(p => {
+      if (p.withdrawn) return;
+      mn = Math.min(mn, cnt[p.id]); mx = Math.max(mx, cnt[p.id]);
+    });
+    return { st, min: mn === Infinity ? 0 : mn, max: mx };
+  }
+
+  // 空き台がある理由（画面表示用）
+  function idleReason(S) {
+    if (S.closed) return '';
+    const st = computeStats(S);
+    const active = S.players.filter(p => !p.withdrawn).map(p => p.id);
+    const pend = S.pending.filter(m => !S.players[m[0]].withdrawn && !S.players[m[1]].withdrawn);
+    if (pend.length) return '初戦の相手の試合終了待ち';
+    const cnt = assignedCounts(S, st);
+    let mn = Infinity;
+    active.forEach(id => { if (cnt[id] < mn) mn = cnt[id]; });
+    const freeMin = active.filter(id => cnt[id] === mn && !st.playing[id]);
+    if (!freeMin.length) return '試合数をそろえるため、試合中の選手の終了待ち';
+    const pool = active.filter(id => !st.playing[id]);
+    const loose = choosePairs(S, st, pool, 1, true, cnt.slice(), 1);
+    if (loose.length) return '成績の近い相手の試合終了待ち';
+    return '試合数をそろえるため、試合中の選手の終了待ち';
+  }
+
+  return { createState, computeStats, fill, start, recordResult, editResult, withdraw, close,
+           callText, preview, counts, pairGap, disp, idleReason };
+})();
+</script>
+
+<script id="ui">
+/* ===== 画面 ===== */
+(function () {
+  const LS = 'ttm_state_v1', LSU = 'ttm_undo_v2', LSK = 'ttm_kana_v1', LSL = 'ttm_log_v1', LSR = 'ttm_roster_v1';
+  const ORG = '星加';       // 主催者（審判はほかに候補がいないときのみ）
+  const LOCK_MS = 3000;     // 試合が入った直後に勝者ボタンを押せない時間
+  const app = document.getElementById('app');
+  let S = null, undoStack = [], logs = [], opSeq = 0;
+  const lockUntil = {};
+  let setup = { roster: '', courts: 4, E: 6 };
+  try { setup.roster = localStorage.getItem(LSR) || ''; } catch (e) {}
+
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const getJSON = (k, d) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } };
+  const setJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
+
+  /* ---- 音声 ---- */
+  const LSV = 'ttm_voice_v1';
+  const speech = { q: [], busy: false, on: true, voice: null, curOp: null, gen: 0, timer: null };
+  const vset = Object.assign({ voice: 'auto', rate: 0.9, vol: 1, chime: true }, getJSON(LSV, {}));
+  // 高品質版（拡張・プレミアム）を優先して日本語音声を選ぶ
+  // iPadでは、標準版と拡張版が同じ名前（Kyoko）で、voiceURIだけが違うことがある。名前とURIの両方で見る
+  const vkey = v => v.voiceURI || v.name;
+  function voiceQuality(v) {
+    const t = (v.name || '') + ' ' + (v.voiceURI || '');
+    if (/premium|プレミアム/i.test(t)) return 'premium';
+    if (/enhanced|拡張|高品質/i.test(t)) return 'enhanced';
+    if (/compact|コンパクト/i.test(t)) return 'compact';
+    return '';
+  }
+  function voiceScore(v) {
+    const t = (v.name || '') + ' ' + (v.voiceURI || '');
+    let s = 0;
+    if (/google/i.test(t)) s += 50;   // 既定はGoogleの日本語音声（あれば最優先）
+    if (voiceQuality(v) === 'premium') s += 30;
+    if (voiceQuality(v) === 'enhanced') s += 20;
+    if (/kyoko|otoya|hattori|o-ren|haruka|ichiro|sayaka/i.test(t)) s += 5;
+    if (v.lang === 'ja-JP') s += 2;
+    return s;
+  }
+  function jaVoices() {
+    try { return speechSynthesis.getVoices().filter(v => /^ja/i.test(v.lang)).sort((a, b) => voiceScore(b) - voiceScore(a)); }
+    catch (e) { return []; }
+  }
+  function voiceLabel(v, all) {
+    const q = { premium: 'プレミアム', enhanced: '拡張', compact: '標準' }[voiceQuality(v)] || '';
+    let l = v.name || '(名前なし)';
+    if (q && l.indexOf(q) < 0 && !/premium|enhanced|拡張|プレミアム/i.test(l)) l += '（' + q + '）';
+    const same = all.filter(x => x.name === v.name);
+    if (same.length > 1 && !q) l += ' #' + (same.indexOf(v) + 1);
+    return l;
+  }
+  function pickVoice() {
+    const vs = jaVoices();
+    // 保存値は voiceURI。以前の保存（名前だけ）も読めるようにする
+    speech.voice = (vset.voice !== 'auto' && (vs.find(v => vkey(v) === vset.voice) || vs.find(v => v.name === vset.voice))) || vs[0] || null;
+  }
+  try { pickVoice(); speechSynthesis.onvoiceschanged = () => { pickVoice(); if (document.getElementById('vsel')) render(); }; } catch (e) {}
+
+  // 呼び出し音（アプリ内で生成。通信不要）
+  let actx = null;
+  function chimeMs() { return vset.chime ? 900 : 0; }
+  function playChime() {
+    if (!vset.chime) return;
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+      const t0 = actx.currentTime;
+      [[880, 0], [660, 0.38]].forEach(([f, dt]) => {
+        const o = actx.createOscillator(), g = actx.createGain();
+        o.type = 'sine'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0 + dt);
+        g.gain.exponentialRampToValueAtTime(0.5 * vset.vol, t0 + dt + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dt + 0.5);
+        o.connect(g); g.connect(actx.destination);
+        o.start(t0 + dt); o.stop(t0 + dt + 0.55);
+      });
+    } catch (e) {}
+  }
+  function pump() {
+    if (speech.busy || !speech.q.length) return;
+    speech.busy = true;
+    const gen = ++speech.gen;
+    let done = false;
+    const finish = () => { if (done || gen !== speech.gen) return; done = true; speech.busy = false; speech.curOp = null; speech.timer = null; pump(); };
+    try {
+      const item = speech.q.shift();
+      speech.curOp = item.op;
+      // 文ごとに分けて読み上げ、文と文の間に自然な間を作る
+      const segs = item.t.split('。').map(s => s.trim()).filter(Boolean).map(s => s + '。');
+      const speakAt = i => {
+        if (gen !== speech.gen) return;
+        if (i >= segs.length) { finish(); return; }
+        const u = new SpeechSynthesisUtterance(segs[i]);
+        u.lang = 'ja-JP'; u.rate = vset.rate; u.volume = vset.vol;
+        try { if (speech.voice) u.voice = speech.voice; } catch (e) {}
+        let moved = false;
+        const next = () => { if (moved) return; moved = true; speakAt(i + 1); };
+        u.onend = next; u.onerror = next;
+        speechSynthesis.speak(u);
+        setTimeout(next, 20000);
+      };
+      playChime();
+      speech.timer = setTimeout(() => speakAt(0), chimeMs());
+    } catch (e) { finish(); }
+  }
+  function say(t, op) { if (!speech.on) return; speech.q.push({ t, op }); pump(); }
+  function resetCurrent() {
+    speech.gen++; clearTimeout(speech.timer); speech.timer = null;
+    try { speechSynthesis.cancel(); } catch (e) {}
+    speech.busy = false; speech.curOp = null;
+  }
+  function stopSpeech() { speech.q = []; resetCurrent(); }
+  // 取り消した操作で生じたコールだけを止める（ほかの台のコールは残す）
+  function stopSpeechOf(op) {
+    speech.q = speech.q.filter(x => x.op !== op);
+    if (speech.curOp === op) { resetCurrent(); pump(); }
+  }
+
+  /* ---- 状態の保存・操作 ---- */
+  function save() {
+    setJSON(LS, S); setJSON(LSU, undoStack.slice(-30)); setJSON(LSL, logs.slice(-30));
+  }
+  function kanaMap() { return getJSON(LSK, {}); }
+  function saveKana(name, kana) { const m = kanaMap(); if (kana) m[name] = kana; else delete m[name]; setJSON(LSK, m); }
+
+  function handle(events, op) {
+    events.forEach(ev => {
+      logs.push(TT.callText(S, ev, false));
+      say(TT.callText(S, ev, true), op);
+      lockUntil[ev.court] = Date.now() + LOCK_MS;
+    });
+    if (events.length) setTimeout(render, LOCK_MS + 100);
+  }
+  function act(fn, label) {
+    const snap = JSON.stringify(S);
+    const op = ++opSeq;
+    const ev = fn();
+    undoStack.push({ s: snap, op, label: label || '' });
+    handle(ev, op);
+    save(); render();
+    keepAwake();
+  }
+
+  /* ---- 画面の消灯防止（対応している端末のみ） ---- */
+  let wakeLock = null, wakeState = '';
+  async function keepAwake() {
+    if (!S || S.closed || wakeLock) return;
+    try {
+      if (!('wakeLock' in navigator)) { wakeState = 'na'; return; }
+      wakeLock = await navigator.wakeLock.request('screen');
+      wakeState = 'on';
+      wakeLock.addEventListener('release', () => { wakeLock = null; wakeState = ''; });
+    } catch (e) { wakeState = 'na'; }
+  }
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+  document.addEventListener('click', () => keepAwake(), true);
+
+  let showKana = false;
+  window.toggleKana = () => { showKana = !showKana; render(); };
+
+  window.win = (court, id) => {
+    if ((lockUntil[court] || 0) > Date.now()) return;
+    act(() => TT.recordResult(S, court, id), court + 'コート：' + TT.disp(S, id) + 'の勝ち');
+  };
+  window.edit = (matchId, id) => {
+    const h = S.history.find(x => x.id === matchId);
+    if (h && h.winner === id) return;
+    act(() => TT.editResult(S, matchId, id), '結果修正：' + TT.disp(S, id) + 'の勝ちに変更');
+  };
+  window.out = id => {
+    const p = S.players[id];
+    if (!confirm(p.name + 'さんを棄権にします。試合中の場合は相手の勝ちとして記録します。')) return;
+    act(() => TT.withdraw(S, id), TT.disp(S, id) + 'の棄権');
+  };
+  window.undo = () => {
+    if (!undoStack.length) return;
+    const u = undoStack.pop();
+    stopSpeechOf(u.op);
+    S = JSON.parse(u.s);
+    save(); render();
+  };
+  window.closeGame = () => {
+    if (!confirm('大会を終了します。以降は新しい試合を割り当てません。')) return;
+    act(() => TT.close(S), '大会終了');
+  };
+  window.newGame = () => {
+    if (S && !S.closed && !confirm('この大会を破棄して、設定画面に戻ります。')) return;
+    S = null; undoStack = []; logs = [];
+    try { localStorage.removeItem(LS); localStorage.removeItem(LSU); localStorage.removeItem(LSL); } catch (e) {}
+    stopSpeech(); render();
+  };
+  window.toggleVoice = () => { speech.on = !speech.on; if (!speech.on) stopSpeech(); render(); };
+  window.testVoice = () => {
+    say('1コート、山田さん対田中さん、審判鈴木さんお願いします。鈴木さんは2コートの審判山田さんと交代お願いします。', 0);
+  };
+  function saveVoice() { setJSON(LSV, vset); }
+  window.setVoice = n => { vset.voice = n; pickVoice(); saveVoice(); };
+  window.setRate = v => { vset.rate = Math.min(1.2, Math.max(0.6, +v || 0.9)); saveVoice(); const e = document.getElementById('rateval'); if (e) e.textContent = vset.rate.toFixed(2); };
+  window.setVol = v => { vset.vol = Math.min(1, Math.max(0.2, +v || 1)); saveVoice(); };
+  window.setChime = on => { vset.chime = !!on; saveVoice(); };
+  window.toggleVoicePanel = () => { showVoice = !showVoice; render(); };
+  let showVoice = false;
+  function voiceCard() {
+    const vs = jaVoices();
+    const cur = speech.voice ? voiceLabel(speech.voice, vs) : '';
+    const isSel = v => vset.voice !== 'auto' && speech.voice === v;
+    const opts = ['<option value="auto"' + (vset.voice === 'auto' ? ' selected' : '') + '>自動（Googleの日本語音声を優先）</option>']
+      .concat(vs.map(v => '<option value="' + esc(vkey(v)) + '"' + (isSel(v) ? ' selected' : '') + '>' + esc(voiceLabel(v, vs)) + '</option>')).join('');
+    let all = [];
+    try { all = speechSynthesis.getVoices(); } catch (e) {}
+    const detail = '<details style="margin-top:8px"><summary class="muted" style="cursor:pointer">この端末で見つかった音声（確認用）</summary>' +
+      '<div class="muted" style="margin-top:4px;word-break:break-all">全' + all.length + '件、うち日本語' + vs.length + '件</div>' +
+      vs.map(v => '<div class="muted" style="word-break:break-all">・' + esc(v.name) + ' ／ ' + esc(v.lang) + ' ／ ' + esc(v.voiceURI || '') + '</div>').join('') + '</details>';
+    return '<div class="card"><h2>音声の設定</h2>' +
+      (vs.length ? '' : '<div class="note">日本語の音声が見つかりません。iPadの「設定 → アクセシビリティ → 読み上げコンテンツ → 声」で日本語の音声を追加してください。</div>') +
+      '<div class="row">' +
+      '<label>音声<select id="vsel" onchange="setVoice(this.value)" style="width:100%;font:inherit;padding:8px;margin-top:4px">' + opts + '</select></label>' +
+      '<label>速さ <span id="rateval">' + vset.rate.toFixed(2) + '</span><input type="range" min="0.6" max="1.2" step="0.05" value="' + vset.rate + '" oninput="setRate(this.value)" style="width:100%;margin-top:8px"></label>' +
+      '<label>音量<input type="range" min="0.2" max="1" step="0.1" value="' + vset.vol + '" oninput="setVol(this.value)" style="width:100%;margin-top:8px"></label>' +
+      '</div>' +
+      '<div class="bar" style="margin-top:10px"><label><input type="checkbox" ' + (vset.chime ? 'checked' : '') + ' onchange="setChime(this.checked)"> 呼び出しの前に音を鳴らす</label><span class="sp"></span>' +
+      '<button class="pri" onclick="testVoice()">試し聴き</button></div>' +
+      '<div class="muted" style="margin-top:6px">現在の音声：' + esc(cur || '（標準）') + '。「拡張」「プレミアム」と付く音声があれば、そちらが聞き取りやすくなります。音声を追加した後は、アプリを完全に終了して開き直してください。</div>' + detail + '</div>';
+  }
+  window.setKana = (id, v) => {
+    const p = S.players[id]; p.kana = v.trim(); saveKana(p.name, p.kana); save();
+  };
+  // 読み仮名をファイルとして保存（iPadでは「ファイル」アプリに保存される）
+  window.exportKana = () => {
+    const data = JSON.stringify(kanaMap(), null, 1);
+    try {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' }));
+      const d = new Date();
+      a.download = '読み仮名_' + d.getFullYear() + ('0' + (d.getMonth() + 1)).slice(-2) + ('0' + d.getDate()).slice(-2) + '.json';
+      document.body.appendChild(a); a.click(); a.remove();
+    } catch (e) { prompt('この文字列を保存してください', data); }
+  };
+
+  /* ---- 設定画面 ---- */
+  function parseRoster(t) { return t.split(/[\t\r\n,、]+/).map(s => s.trim()).filter(Boolean); }
+  function renderKanaList() {
+    const names = parseRoster(setup.roster), km = kanaMap();
+    const box = document.getElementById('kanalist'); if (!box) return;
+    box.innerHTML = names.map((n, i) =>
+      '<tr><td class="n">' + (i + 1) + '</td><td>' + esc(n) + '</td><td><input type="text" data-k="' + i + '" value="' + esc(km[n] || '') + '" placeholder="読み仮名（空欄なら表記のまま読み上げ）"></td></tr>'
+    ).join('');
+    document.getElementById('cnt').textContent = names.length + '人';
+    const w = document.getElementById('orgwarn');
+    if (w) w.style.display = (names.length && names.indexOf(ORG) < 0) ? '' : 'none';
+    const dw = document.getElementById('dupwarn'), dups = dupText(names);
+    if (dw) { dw.style.display = dups ? '' : 'none'; dw.textContent = dups ? dupMsg(dups) : ''; }
+  }
+  // 同じ名前の人がいれば「田中（3番目・8番目）」の形で返す
+  function dupText(names) {
+    const pos = {};
+    names.forEach((n, i) => { (pos[n] = pos[n] || []).push(i + 1); });
+    return Object.keys(pos).filter(n => pos[n].length > 1)
+      .map(n => n + '（' + pos[n].join('番目・') + '番目）').join('、');
+  }
+  function dupMsg(d) {
+    return '同じ名前の人がいます：' + d + '。音声で呼び分けられないため、「田中太」「田中花」のように名前を分けてから開始してください。';
+  }
+  function renderSetup() {
+    app.innerHTML =
+      '<h1>卓球大会 進行ツール</h1>' +
+      '<div class="card"><h2>名簿（P4マッチのレーティング順でコピー）</h2>' +
+      '<textarea id="roster" rows="4">' + esc(setup.roster) + '</textarea>' +
+      '<div class="row" style="margin-top:10px">' +
+      '<label>台数<input type="number" id="courts" min="1" max="12" value="' + setup.courts + '"></label>' +
+      '<label>想定試合数（1人あたり）<input type="number" id="E" min="1" max="30" value="' + setup.E + '"></label>' +
+      '</div><div class="muted" style="margin-top:8px">主催者：' + esc(ORG) + '（審判はほかに候補がいないときのみ）</div>' +
+      '<div class="note" id="orgwarn" style="display:none;margin-top:8px">名簿に「' + esc(ORG) + '」がいません。このまま始めると、主催者の扱いはなしになります。</div>' +
+      '<div class="banner" id="dupwarn" style="display:none;margin-top:8px"></div>' +
+      '</div>' +
+      '<div class="card"><h2>読み仮名 <span class="muted" id="cnt"></span></h2>' +
+      '<table><tbody id="kanalist"></tbody></table></div>' +
+      '<details style="margin-bottom:10px"><summary class="muted" style="cursor:pointer;padding:4px 0">音声の設定（通常は変更不要）</summary>' + voiceCard() + '</details>' +
+      '<div class="card"><button class="pri" id="go" style="font-size:18px;padding:12px 28px">大会開始</button></div>' +
+      '<details class="card"><summary>読み仮名の書き出し・取り込み</summary>' +
+      '<p class="muted">書き出し：下の欄に保存済みの読み仮名を表示します。取り込み：貼り付けて取り込みを押します。</p>' +
+      '<textarea id="kjson" rows="4"></textarea><div class="bar" style="margin-top:8px">' +
+      '<button id="kexp">書き出し</button><button id="kimp">取り込み</button></div></details>';
+    renderKanaList();
+    const ro = document.getElementById('roster');
+    ro.oninput = () => { setup.roster = ro.value; renderKanaList(); };
+    document.getElementById('kanalist').onchange = e => {
+      const i = e.target.getAttribute('data-k'); if (i == null) return;
+      const n = parseRoster(setup.roster)[+i]; if (n) saveKana(n, e.target.value.trim());
+    };
+    document.getElementById('kexp').onclick = () => { document.getElementById('kjson').value = JSON.stringify(kanaMap()); };
+    document.getElementById('kimp').onclick = () => {
+      try {
+        const o = JSON.parse(document.getElementById('kjson').value);
+        const m = kanaMap(); Object.keys(o).forEach(k => { m[k] = o[k]; }); setJSON(LSK, m);
+        renderKanaList(); alert('取り込みました');
+      } catch (e) { alert('読み込めませんでした'); }
+    };
+    document.getElementById('go').onclick = () => {
+      const names = parseRoster(ro.value);
+      if (names.length < 4) { alert('4人以上必要です'); return; }
+      const dups = dupText(names);
+      if (dups) { alert(dupMsg(dups)); return; }
+      const courts = Math.max(1, +document.getElementById('courts').value || 1);
+      const E = Math.max(1, +document.getElementById('E').value || 6);
+      if (E > names.length - 1) {
+        alert(names.length + '人では、再戦なしで1人あたり最大' + (names.length - 1) + '試合です。想定試合数を' + (names.length - 1) + '以下にしてください。');
+        return;
+      }
+      setup.courts = courts; setup.E = E;
+      try { localStorage.setItem(LSR, ro.value); } catch (e) {}
+      const km = kanaMap();
+      const kanas = names.map(n => km[n] || '');
+      S = TT.createState(names, kanas, { courts, E, orgId: names.indexOf(ORG) });
+      undoStack = []; logs = [];
+      const ev = TT.start(S);
+      handle(ev, ++opSeq); save(); render(); keepAwake();
+    };
+  }
+
+  /* ---- 進行画面 ---- */
+  function renderMain() {
+    const D = id => esc(TT.disp(S, id));
+    const c = TT.counts(S), st = c.st;
+    const idleAll = S.courts.every(x => !x.match);
+    const lastU = undoStack[undoStack.length - 1];
+    let h = '<div class="bar"><h1 style="margin:0">卓球大会 進行ツール</h1><span class="sp"></span>' +
+      '<button onclick="undo()" ' + (lastU ? '' : 'disabled') + '>取り消し' + (lastU && lastU.label ? '（' + esc(lastU.label) + '）' : '') + '</button>' +
+      '<button onclick="toggleVoice()">音声：' + (speech.on ? 'ON' : 'OFF') + '</button>' +
+      '<button onclick="toggleVoicePanel()">音声設定</button>' +
+      (S.closed ? '' : '<button class="danger" onclick="closeGame()">大会を終了</button>') +
+      // 進行中の誤操作でデータを消さないよう、終了後か、まだ結果が1件もないときだけ出す
+      ((S.closed || !S.history.length) ? '<button onclick="newGame()">' + (S.closed ? '新しい大会' : '設定に戻る') + '</button>' : '') +
+      '</div>';
+    if (showVoice) h += voiceCard();
+    if (wakeState === 'na' && !S.closed) h += '<div class="note">この端末では画面の自動消灯を止められません。iPadの設定で自動ロックを「なし」にしてください。</div>';
+    if (S.closed) h += '<div class="banner">大会は終了しました（結果の修正はできます）</div>' +
+      '<div class="note">読み仮名を次回以降も使えるよう、ファイルに保存しておいてください。 <button onclick="exportKana()">読み仮名を保存</button></div>';
+    h += '<div class="muted" style="margin-bottom:8px">試合数（試合中を含む）：最少' + c.min + '／最多' + c.max + '（想定' + S.E + '）　消化試合 ' + S.history.length + '</div>';
+    if (!S.closed && idleAll && S.history.length) h += '<div class="note">組み合わせられる相手がいません。結果の修正、または「大会を終了」を行ってください。</div>';
+
+    const reason = S.courts.some(x => !x.match) ? TT.idleReason(S) : '';
+    h += '<div class="courts">';
+    S.courts.forEach(ct => {
+      const m = ct.match;
+      if (m) {
+        const locked = (lockUntil[ct.n] || 0) > Date.now() ? ' disabled' : '';
+        h += '<div class="court on' + (locked ? ' new' : '') + '"><h2>コート' + ct.n + (m.mutual ? ' <span class="tag mutual">相互審判</span>' : '') + '</h2>' +
+          '<div class="vs"><button onclick="win(' + ct.n + ',' + m.a + ')"' + locked + '>' + D(m.a) + '</button>' +
+          '<button onclick="win(' + ct.n + ',' + m.b + ')"' + locked + '>' + D(m.b) + '</button></div>' +
+          '<div class="muted">' + (locked ? '試合が入りました' : '勝った方を押す') + '</div>' +
+          '<div class="ref">' + (m.mutual ? '審判：相互審判' : '審判：<b>' + D(m.ref) + '</b>') + '</div>' +
+          (m.refNotes || []).filter(x => x.fs === S.fillSeq).map(x => '<div class="swap">審判交代：' + D(x.from) + '（' + x.court + 'コートの試合へ）→ ' +
+            (x.to != null ? '<b>' + D(x.to) + '</b>（' + x.origin + '）' : '相互審判') + '</div>').join('') +
+          (m.inNotes || []).filter(x => x.fs === S.fillSeq).map(x => '<div class="swap">' + D(x.who) + '：' + x.court + 'コートの審判から</div>').join('') +
+          '</div>';
+      } else {
+        h += '<div class="court empty"><h2>コート' + ct.n + ' <span class="tag ng">空き</span></h2>' +
+          (S.closed ? '<div class="muted">終了</div>' : '<div class="reason">' + esc(reason || '組み合わせ待ち') + '</div>') + '</div>';
+      }
+    });
+    h += '</div>';
+
+    const pv = TT.preview(S);
+    h += '<div class="cols" style="margin-top:10px"><div class="card"><h2>次の試合の予告</h2>';
+    if (!pv.length) h += '<div class="muted">なし</div>';
+    pv.forEach(o => {
+      h += '<div class="pv"><b>' + D(o.a) + ' 対 ' + D(o.b) + '</b>' + (o.first ? ' <span class="tag">初戦</span>' : '') +
+        '<div class="muted">審判：' + (o.ref != null ? D(o.ref) : '相互審判') + '</div></div>';
+    });
+    h += '<div class="muted" style="margin-top:6px">台が空いた時点で組み直すため、変わることがあります。</div></div>';
+    h += '<div class="card log"><h2>コール履歴（直近）</h2>';
+    const lg = logs.slice(-6).reverse();
+    h += lg.length ? lg.map(t => '<div>' + esc(t) + '</div>').join('') : '<div class="muted">まだありません</div>';
+    h += '</div></div>';
+
+    h += '<div class="card" style="overflow:auto"><div class="bar" style="margin-bottom:4px"><h2 style="margin:0">選手</h2><span class="sp"></span>' +
+      '<button onclick="toggleKana()">' + (showKana ? '読み仮名の編集を閉じる' : '読み仮名を編集') + '</button></div>' +
+      '<table><thead><tr><th class="n">#</th><th>名前</th><th class="n">試合</th><th class="n">勝</th><th class="n">審判</th><th>状態</th>' + (showKana ? '<th>読み</th>' : '') + '<th></th></tr></thead><tbody>';
+    S.players.forEach(p => {
+      let s = '待機';
+      if (p.withdrawn) s = '<span class="tag ng">棄権</span>';
+      else if (st.playing[p.id]) { const ct = S.courts.find(x => x.match && (x.match.a === p.id || x.match.b === p.id)); s = '試合中（' + ct.n + '）'; }
+      else if (st.refing[p.id] >= 0) s = '審判中（' + st.refing[p.id] + '）';
+      h += '<tr><td class="n">' + (p.id + 1) + '</td><td>' + D(p.id) + '</td><td class="n">' + st.fin[p.id] + (st.playing[p.id] ? '<span class="muted">+1</span>' : '') + '</td><td class="n">' + st.win[p.id] +
+        '</td><td class="n">' + p.refCount + '</td><td>' + s + '</td>' +
+        (showKana ? '<td><input type="text" value="' + esc(p.kana) + '" onchange="setKana(' + p.id + ',this.value)"></td>' : '') + '<td>' +
+        (p.withdrawn ? '' : '<button class="danger" onclick="out(' + p.id + ')">棄権</button>') + '</td></tr>';
+    });
+    h += '</tbody></table></div>';
+
+    h += '<div class="card"><h2>対戦履歴（勝者を押すと修正）</h2><div class="hist">';
+    if (!S.history.length) h += '<div class="muted">まだありません</div>';
+    S.history.slice().reverse().forEach(x => {
+      const mk = id => '<button ' + (x.winner === id ? 'class="pri"' : '') + ' onclick="edit(' + x.id + ',' + id + ')">' + D(id) + '</button>';
+      h += '<div><span class="muted">' + x.seq + '</span> コート' + x.court + ' ' + mk(x.a) + ' 対 ' + mk(x.b) + (x.mutual ? ' <span class="tag mutual">相互</span>' : '') +
+        (x.wd != null ? ' <span class="tag ng">' + D(x.wd) + 'の棄権</span>' : '') + '</div>';
+    });
+    h += '</div></div>';
+    app.innerHTML = h;
+  }
+
+  function render() { if (S) renderMain(); else renderSetup(); }
+
+  S = getJSON(LS, null);
+  if (S) {
+    undoStack = getJSON(LSU, []).filter(x => x && x.s);
+    logs = getJSON(LSL, []);
+    opSeq = undoStack.reduce((m, x) => Math.max(m, x.op || 0), 0);
+  }
+  render();
+})();
+</script>
+</body>
+</html>
+
 <meta name="theme-color" content="#1f5fbf">
 <title>卓球大会 進行ツール</title>
 <style>
