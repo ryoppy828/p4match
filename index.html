@@ -777,6 +777,8 @@ const TT = (function () {
       undoStack = []; logs = [];
       const ev = TT.start(S);
       handle(ev, ++opSeq); save(); render(); keepAwake();
+      // 設定画面を下までスクロールして開始ボタンを押すため、進行画面は一番上から表示する
+      try { document.activeElement && document.activeElement.blur(); window.scrollTo(0, 0); } catch (e) {}
     };
   }
 
